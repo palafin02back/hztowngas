@@ -8,5 +8,5 @@
   "iot_class": "cloud_polling",
   "issue_tracker": "https://github.com/palafin02back/hztowngas/issues",
   "requirements": ["qrcode[pil]>=7.4.2"],
-  "version": "1.0.0"
+  "version": "1.0.6"
 }
