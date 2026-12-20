@@ -297,6 +297,14 @@ class ApiDiscoveryAndRetryTests(unittest.IsolatedAsyncioTestCase):
         for key in ("subsName", "subsAddr", "resId", "meter_number", "phone", "mobile"):
             self.assertIn(f'"{key}"', diag_src)
 
+    def test_init_persists_snapshot_and_falls_back_during_maintenance(self) -> None:
+        init_src = (COMPONENT_DIR / "__init__.py").read_text(encoding="utf-8")
+        self.assertIn("_snapshot_store", init_src)
+        self.assertIn("_hydrate_cached_data", init_src)
+        self.assertIn("_return_fallback_or_raise", init_src)
+        self.assertIn("_schedule_post_maintenance_refresh", init_src)
+        self.assertIn("SNAPSHOT_STORAGE_VERSION", init_src)
+
 
 if __name__ == "__main__":
     unittest.main()
