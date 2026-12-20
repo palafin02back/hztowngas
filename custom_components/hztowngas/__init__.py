@@ -199,9 +199,14 @@ async def async_setup_entry(hass: HomeAssistant, entry: TownGasConfigEntry) -> b
         # flipping to "unknown".
         if isinstance(result, dict):
             datas = result.get("datas") if isinstance(result.get("datas"), dict) else {}
-            err_code = datas.get("errorCode") if datas else result.get("resultCode")
-            err_msg = datas.get("errorMsg") if datas else result.get("resultMsg", "")
-            if err_code is not None and str(err_code) not in ("", "0", 0):
+            top_code = result.get("resultCode")
+            if top_code is not None and str(top_code).strip() not in ("", "0"):
+                err_code = top_code
+                err_msg = result.get("resultMsg", "")
+            else:
+                err_code = datas.get("errorCode") if datas else None
+                err_msg = datas.get("errorMsg", "") if datas else ""
+            if err_code is not None and str(err_code).strip() not in ("", "0"):
                 _LOGGER.warning("API 返回错误 %s: %s", err_code, err_msg)
                 raise UpdateFailed(f"API 错误 {err_code}: {err_msg}")
             if isinstance(datas, dict):
@@ -441,7 +446,10 @@ async def async_setup_entry(hass: HomeAssistant, entry: TownGasConfigEntry) -> b
         if stopped:
             return
         try:
-            if await api.refresh_access_token(force=True):
+            refreshed = await api.refresh_access_token(force=True)
+            if stopped:
+                return
+            if refreshed:
                 _persist_tokens(
                     hass,
                     entry,
@@ -454,14 +462,15 @@ async def async_setup_entry(hass: HomeAssistant, entry: TownGasConfigEntry) -> b
             else:
                 _LOGGER.warning("定时 token 刷新失败（网络问题），将在下次尝试")
         except AuthError as err:
+            if stopped:
+                return
             _LOGGER.warning("定时 token 刷新永久失败，触发重新授权: %s", err)
             entry.async_start_reauth(hass)
             schedule_info["next_token_refresh"] = None
             return
+        if stopped:
+            return
         _schedule_token_refresh(token_refresh_interval)
-
-    _first_delay = min(token_refresh_interval, max(api.bearer_remain - 60, 60))
-    _schedule_token_refresh(_first_delay)
 
     coordinator = DataUpdateCoordinator(
         hass,
@@ -472,6 +481,9 @@ async def async_setup_entry(hass: HomeAssistant, entry: TownGasConfigEntry) -> b
     )
 
     await coordinator.async_config_entry_first_refresh()
+
+    _first_delay = min(token_refresh_interval, max(api.bearer_remain - 60, 60))
+    _schedule_token_refresh(_first_delay)
 
     def _on_coordinator_update() -> None:
         if coordinator.last_update_success:

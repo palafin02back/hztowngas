@@ -187,8 +187,6 @@ class TownGasMeterSensor(_TownGasBaseSensor):
         attrs: dict[str, Any] = {}
         for key in (
             "subsCode",
-            "subsName",
-            "subsAddr",
             "chargeType",
             "totalFee",
             "errorCode",
@@ -202,7 +200,7 @@ class TownGasMeterSensor(_TownGasBaseSensor):
         if lst and isinstance(lst, list) and lst:
             rpt = lst[0]
             if isinstance(rpt, dict):
-                for k in ("recordDate", "resId", "amount"):
+                for k in ("recordDate", "amount"):
                     if rpt.get(k) is not None:
                         attrs[k] = rpt[k]
         gas_fee = datas.get("gasFee")
@@ -548,7 +546,6 @@ class TownGasLatestBillSensor(_TownGasBaseSensor):
                 "balance_deduction",
                 "status",
                 "state_name",
-                "meter_number",
                 "last_record_date",
                 "curr_record_date",
             )
@@ -757,7 +754,7 @@ class TownGasRecentYearGasUsageSensor(_TownGasBaseSensor):
 
     @property
     def native_value(self) -> float | None:
-        if not _bills(self.coordinator):
+        if not _latest_gas_bill(self.coordinator):
             return None
         return float(_gas_totals(self.coordinator)["recent_year_usage_m3"])
 
@@ -796,7 +793,7 @@ class TownGasRecentYearGasCostSensor(_TownGasBaseSensor):
 
     @property
     def native_value(self) -> float | None:
-        if not _bills(self.coordinator):
+        if not _latest_gas_bill(self.coordinator):
             return None
         return float(_gas_totals(self.coordinator)["recent_year_cost_cny"])
 
@@ -835,7 +832,7 @@ class TownGasCurrentYearGasUsageSensor(_TownGasBaseSensor):
 
     @property
     def native_value(self) -> float | None:
-        if not _bills(self.coordinator):
+        if not _latest_gas_bill(self.coordinator):
             return None
         return float(_gas_totals(self.coordinator)["current_year_usage_m3"])
 
@@ -873,7 +870,7 @@ class TownGasCurrentYearGasCostSensor(_TownGasBaseSensor):
 
     @property
     def native_value(self) -> float | None:
-        if not _bills(self.coordinator):
+        if not _latest_gas_bill(self.coordinator):
             return None
         return float(_gas_totals(self.coordinator)["current_year_cost_cny"])
 

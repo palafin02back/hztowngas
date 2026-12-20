@@ -43,13 +43,25 @@ def _sign(params: dict[str, Any]) -> str:
     return _md5(raw + SIGN_SALT).upper()
 
 
+def _safe_expires_in(value: Any, default: int = 7200) -> int:
+    """Parse token expires_in into a positive integer safely."""
+    try:
+        parsed = int(float(value))
+        return parsed if parsed > 0 else default
+    except (TypeError, ValueError):
+        return default
+
+
 def _normalize_base_url(value: str | None, default_base: str, default_path: str) -> str:
-    """Normalize API/OAuth base URLs by stripping trailing slashes and adding path if omitted."""
+    """Normalize API/OAuth base URLs, enforcing HTTPS and adding path if omitted."""
     raw = str(value or "").strip().rstrip("/")
     if not raw:
         return default_base.rstrip("/")
     parsed = urlparse(raw)
-    if parsed.scheme and parsed.netloc and not parsed.path:
+    if parsed.scheme.lower() != "https" or not parsed.netloc:
+        _LOGGER.warning("忽略非 HTTPS 或无效的服务地址，回退默认地址: %s", parsed.scheme or "unknown")
+        return default_base.rstrip("/")
+    if not parsed.path:
         return f"{raw}{default_path}"
     return raw
 
@@ -183,17 +195,29 @@ class TownGasApi:
         if isinstance(data, dict) and data.get("access_token"):
             self.access_token = data["access_token"]
             self.refresh_token = data.get("refresh_token", self.refresh_token)
-            self.token_expires_in = data.get("expires_in", 7200)
+            self.token_expires_in = _safe_expires_in(data.get("expires_in", 7200))
             self.token_create_time = time.time()
         return data
 
-    async def refresh_access_token(self, *, force: bool = True) -> bool:
+    async def refresh_access_token(
+        self,
+        *,
+        force: bool = True,
+        failed_token: str | None = None,
+    ) -> bool:
         """Use refresh_token to obtain a new access_token."""
         if not self.refresh_token:
             return False
 
         async with self._refresh_lock:
             if not force and self.bearer_valid:
+                return True
+            if (
+                failed_token is not None
+                and self.access_token != failed_token
+                and self.bearer_valid
+            ):
+                _LOGGER.debug("Token already refreshed by concurrent caller, reusing")
                 return True
 
             ts = int(time.time() * 1000)
@@ -220,16 +244,19 @@ class TownGasApi:
                 if isinstance(data, dict) and data.get("access_token"):
                     self.access_token = data["access_token"]
                     self.refresh_token = data.get("refresh_token", self.refresh_token)
-                    self.token_expires_in = data.get("expires_in", 7200)
+                    self.token_expires_in = _safe_expires_in(data.get("expires_in", 7200))
                     self.token_create_time = time.time()
                     _LOGGER.debug("Token refreshed, expires_in=%s", self.token_expires_in)
                     return True
 
-                # API returned an error code → definitive auth failure (not transient)
-                if isinstance(data, dict) and (data.get("resultCode") or data.get("result_code")):
-                    err_code = data.get("resultCode") or data.get("result_code")
-                    err_msg = data.get("resultMsg") or data.get("result_msg") or ""
-                    raise AuthError(f"refresh_token 已失效 ({err_code}): {err_msg}")
+                # API returned a non-zero error code → definitive auth failure (not transient)
+                if isinstance(data, dict):
+                    err_code = str(
+                        data.get("resultCode") or data.get("result_code") or ""
+                    ).strip()
+                    if err_code and err_code != "0":
+                        err_msg = data.get("resultMsg") or data.get("result_msg") or ""
+                        raise AuthError(f"refresh_token 已失效 ({err_code}): {err_msg}")
 
                 _LOGGER.warning(
                     "Token refresh unexpected response keys=%s",
@@ -276,6 +303,7 @@ class TownGasApi:
                 built_headers["Authorization"] = f"Bearer {self.access_token}"
             return built_url, built_headers
 
+        sent_token = self.access_token if with_token else None
         url, headers = _build()
         async with self._session.get(url, headers=headers) as resp:
             body = await resp.text()
@@ -293,17 +321,32 @@ class TownGasApi:
                     "CBS %s 认证失效 (status=%s resultCode=%s)，尝试 refresh token 后重试",
                     path, resp.status, result_code or "-",
                 )
-                ok = await self.refresh_access_token(force=True)
+                ok = await self.refresh_access_token(force=True, failed_token=sent_token)
                 if not ok:
                     raise AuthError("access_token 过期且 refresh 失败")
                 # Rebuild URL + headers with fresh timestamp/sign and new token
                 retry_url, retry_headers = _build()
                 async with self._session.get(retry_url, headers=retry_headers) as retry:
-                    return await retry.json(content_type=None)
+                    retry_body = await retry.text()
+                    try:
+                        retry_data = json.loads(retry_body) if retry_body else {}
+                    except Exception:
+                        retry_data = {}
+                    if retry.status != 200:
+                        retry_code = (
+                            str(retry_data.get("resultCode", "")).strip()
+                            if isinstance(retry_data, dict)
+                            else ""
+                        )
+                        _LOGGER.warning(
+                            "CBS GET %s 重试非 200: status=%s resultCode=%s",
+                            path, retry.status, retry_code or "-",
+                        )
+                    return retry_data
             if resp.status != 200:
                 _LOGGER.warning(
-                    "CBS GET %s 非 200: status=%s body=%s",
-                    path, resp.status, (body or "")[:400],
+                    "CBS GET %s 非 200: status=%s resultCode=%s",
+                    path, resp.status, result_code or "-",
                 )
             return data
 
@@ -389,6 +432,8 @@ class TownGasApi:
         for oid in org_ids:
             try:
                 rows = await self.query_bind_list(oid)
+            except AuthError:
+                raise
             except Exception as err:
                 _LOGGER.debug("Failed to query bound accounts for orgId=%s: %s", oid, err)
                 continue

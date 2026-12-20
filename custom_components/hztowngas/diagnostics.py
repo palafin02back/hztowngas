@@ -27,6 +27,20 @@ TO_REDACT = {
     "subsId",
     "subsCode",
     "orgId",
+    # Personal / meter PII
+    "subsName",
+    "subsAddr",
+    "subsAddress",
+    "displayAddr",
+    "desplayAddr",
+    "displayAddress",
+    "address",
+    "resId",
+    "meter_number",
+    "meterNo",
+    "phone",
+    "mobile",
+    "userName",
 }
 
 

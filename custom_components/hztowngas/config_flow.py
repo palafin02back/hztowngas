@@ -62,7 +62,10 @@ class TownGasConfigFlow(ConfigFlow, domain=DOMAIN):
     @staticmethod
     def async_get_options_flow(config_entry: Any) -> OptionsFlow:
         """Return the options flow handler."""
-        return TownGasOptionsFlow(config_entry)
+        try:
+            return TownGasOptionsFlow()
+        except TypeError:
+            return TownGasOptionsFlow(config_entry)
 
     def __init__(self) -> None:
         """Init flow state."""
@@ -570,8 +573,12 @@ class TownGasConfigFlow(ConfigFlow, domain=DOMAIN):
 class TownGasOptionsFlow(OptionsFlow):
     """Options flow — lets the user change intervals after setup."""
 
-    def __init__(self, config_entry: Any) -> None:
-        self._entry = config_entry
+    def __init__(self, config_entry: Any | None = None) -> None:
+        self._compat_entry = config_entry
+
+    @property
+    def _entry(self) -> Any:
+        return self._compat_entry if self._compat_entry is not None else self.config_entry
 
     async def async_step_init(
         self, user_input: dict[str, Any] | None = None,

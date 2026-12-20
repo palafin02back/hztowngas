@@ -379,7 +379,7 @@ def _normalize_tariff_tiers(raw: Mapping[str, Any]) -> list[dict[str, Any]]:
         usage = _as_number(_pick(item, "gas_usage_m3", "amount", "billAmount", "gasVolume"), 2)
         price = _as_number(_pick(item, "unit_price_cny_per_m3", "price", "unitPrice"), 4)
         fee = _as_number(_pick(item, "chrgSum", "fee", "amountFee"), 2)
-        if fee is None and isinstance(item.get("amount"), (int, float)) and usage != item.get("amount"):
+        if fee is None and isinstance(item.get("amount"), (int, float)) and usage != _as_number(item.get("amount"), 2):
             fee = _as_number(item.get("amount"), 2)
 
         if step is not None:

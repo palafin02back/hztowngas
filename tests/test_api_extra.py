@@ -261,6 +261,42 @@ class ApiDiscoveryAndRetryTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn('if result_code != "0":', cf_src)
         self.assertNotIn('if result_code != "0" or not datas:', cf_src)
 
+    def test_normalize_base_url_enforces_https(self) -> None:
+        self.assertEqual(
+            API._normalize_base_url("http://insecure.example.com", "https://safe.example.com/api", "/api"),
+            "https://safe.example.com/api",
+        )
+        self.assertEqual(
+            API._normalize_base_url("https://api.towngasvcc.com", "https://safe.example.com/api", "/nv1/vcc-cbs"),
+            "https://api.towngasvcc.com/nv1/vcc-cbs",
+        )
+
+    async def test_refresh_access_token_zero_result_code_is_not_auth_error(self) -> None:
+        session = _FakeSession(
+            {"/oauth/authorize2/refreshToken": [_FakeResponse({"resultCode": "0", "resultMsg": "ok"})]}
+        )
+        api = API.TownGasApi(session, access_token="old", refresh_token="ref")
+        ok = await api.refresh_access_token(force=True)
+        self.assertFalse(ok)
+
+    async def test_refresh_access_token_reuses_concurrently_refreshed_token(self) -> None:
+        session = _FakeSession({})
+        api = API.TownGasApi(
+            session,
+            access_token="new-tok",
+            refresh_token="ref",
+            token_create_time=9999999999.0,
+            token_expires_in=7200,
+        )
+        ok = await api.refresh_access_token(force=True, failed_token="old-tok")
+        self.assertTrue(ok)
+        self.assertEqual(session.calls, [])
+
+    def test_diagnostics_redacts_pii_fields(self) -> None:
+        diag_src = (COMPONENT_DIR / "diagnostics.py").read_text(encoding="utf-8")
+        for key in ("subsName", "subsAddr", "resId", "meter_number", "phone", "mobile"):
+            self.assertIn(f'"{key}"', diag_src)
+
 
 if __name__ == "__main__":
     unittest.main()
