@@ -2,29 +2,29 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
+import json
 import logging
-import ssl
 import time
 from typing import Any
-from urllib.parse import urlencode
+from urllib.parse import parse_qs, quote, urlencode, urlparse
 
 import aiohttp
 
 from .const import (
     API_PATH,
+    AUTH_ERROR_CODES,
+    DEFAULT_API_BASE,
     DEFAULT_CLIENT_ID,
-    DEFAULT_HOST,
+    DEFAULT_OAUTH_BASE,
+    HISTORY_PAGE_SIZE,
     OAUTH_PATH,
     SIGN_SALT,
     USER_AGENT,
 )
 
 _LOGGER = logging.getLogger(__name__)
-
-_SSL_CTX = ssl.create_default_context()
-_SSL_CTX.check_hostname = False
-_SSL_CTX.verify_mode = ssl.CERT_NONE
 
 _TOKEN_EXPIRY_BUFFER_SECS = 60  # refresh proactively this many seconds before expiry
 
@@ -43,6 +43,67 @@ def _sign(params: dict[str, Any]) -> str:
     return _md5(raw + SIGN_SALT).upper()
 
 
+def _normalize_base_url(value: str | None, default_base: str, default_path: str) -> str:
+    """Normalize API/OAuth base URLs by stripping trailing slashes and adding path if omitted."""
+    raw = str(value or "").strip().rstrip("/")
+    if not raw:
+        return default_base.rstrip("/")
+    parsed = urlparse(raw)
+    if parsed.scheme and parsed.netloc and not parsed.path:
+        return f"{raw}{default_path}"
+    return raw
+
+
+def _origin_from_url(url: str) -> str:
+    """Return scheme://netloc from a URL string."""
+    parsed = urlparse(url)
+    if parsed.scheme and parsed.netloc:
+        return f"{parsed.scheme}://{parsed.netloc}"
+    return url.rstrip("/")
+
+
+def extract_auth_code(value: str) -> str:
+    """Extract authCode from a pasted redirect URL, query/fragment, or raw code."""
+    raw = str(value or "").strip()
+    if not raw:
+        return ""
+
+    # Raw code (no URL separators)
+    if "=" not in raw and "?" not in raw and "#" not in raw and "/" not in raw:
+        return raw
+
+    def _from_qs(qs: str) -> str:
+        params = parse_qs(qs)
+        for key in ("authCode", "auth_code", "code"):
+            vals = params.get(key)
+            if vals and str(vals[0]).strip():
+                return str(vals[0]).strip()
+        for key, vals in params.items():
+            if key.lower() in ("authcode", "auth_code", "code") and vals:
+                val = str(vals[0]).strip()
+                if val:
+                    return val
+        return ""
+
+    parsed = urlparse(raw)
+    if parsed.query:
+        found = _from_qs(parsed.query)
+        if found:
+            return found
+    if parsed.fragment:
+        frag_qs = parsed.fragment.split("?", 1)[1] if "?" in parsed.fragment else parsed.fragment
+        found = _from_qs(frag_qs)
+        if found:
+            return found
+
+    # Handle bare query-like string without '?'
+    found = _from_qs(raw)
+    if found:
+        return found
+
+    return raw
+
+
 class TownGasApi:
     """Lightweight async API wrapper for TownGas VCC."""
 
@@ -53,18 +114,29 @@ class TownGasApi:
         refresh_token: str | None = None,
         token_create_time: float = 0,
         token_expires_in: int = 7200,
+        *,
+        client_id: str = DEFAULT_CLIENT_ID,
+        api_host: str = DEFAULT_API_BASE,
+        oauth_host: str = DEFAULT_OAUTH_BASE,
     ) -> None:
         self._session = session
         self.access_token = access_token
         self.refresh_token = refresh_token
         self.token_create_time = token_create_time
         self.token_expires_in = token_expires_in
+        self.client_id = str(client_id or DEFAULT_CLIENT_ID).strip()
+        self.api_host = _normalize_base_url(api_host, DEFAULT_API_BASE, API_PATH)
+        self.oauth_host = _normalize_base_url(oauth_host, DEFAULT_OAUTH_BASE, OAUTH_PATH)
+        self._refresh_lock = asyncio.Lock()
 
     @property
     def bearer_valid(self) -> bool:
         if not self.access_token or not self.token_create_time:
             return False
-        return self.token_create_time + self.token_expires_in - _TOKEN_EXPIRY_BUFFER_SECS > time.time()
+        return (
+            self.token_create_time + self.token_expires_in - _TOKEN_EXPIRY_BUFFER_SECS
+            > time.time()
+        )
 
     @property
     def bearer_remain(self) -> int:
@@ -78,91 +150,117 @@ class TownGasApi:
 
     async def get_oauth_url(self) -> str:
         """Return the WeChat OAuth redirect URL for scanning."""
+        redirect_uri = f"{_origin_from_url(self.oauth_host)}/h5-gas/"
         url = (
-            f"https://{DEFAULT_HOST}{OAUTH_PATH}/oauth/authorize2/union"
-            f"?clientid={DEFAULT_CLIENT_ID}"
-            f"&redirectUri={aiohttp.helpers.quote('https://' + DEFAULT_HOST + '/h5-gas/', safe='')}"
+            f"{self.oauth_host}/oauth/authorize2/union"
+            f"?clientid={quote(self.client_id, safe='')}"
+            f"&redirectUri={quote(redirect_uri, safe='')}"
         )
         async with self._session.get(
             url,
             headers={"User-Agent": USER_AGENT},
             allow_redirects=False,
-            ssl=_SSL_CTX,
         ) as resp:
             return resp.headers.get("Location", "")
 
     async def exchange_token(self, auth_code: str) -> dict[str, Any]:
         """Exchange authCode for access_token + refresh_token."""
         url = (
-            f"https://{DEFAULT_HOST}{OAUTH_PATH}/oauth/authorize2/accessToekn"
-            f"?authCode={auth_code}"
+            f"{self.oauth_host}/oauth/authorize2/accessToekn"
+            f"?authCode={quote(auth_code, safe='')}"
         )
         async with self._session.post(
-            url, headers={"User-Agent": USER_AGENT}, ssl=_SSL_CTX,
+            url,
+            headers={"User-Agent": USER_AGENT},
         ) as resp:
             data = await resp.json(content_type=None)
 
-        _LOGGER.debug("exchange_token raw response keys=%s data=%s", list(data.keys()), data)
-        if data.get("access_token"):
+        _LOGGER.debug(
+            "exchange_token response keys=%s has_access_token=%s",
+            list(data.keys()) if isinstance(data, dict) else "non-dict",
+            bool(isinstance(data, dict) and data.get("access_token")),
+        )
+        if isinstance(data, dict) and data.get("access_token"):
             self.access_token = data["access_token"]
             self.refresh_token = data.get("refresh_token", self.refresh_token)
             self.token_expires_in = data.get("expires_in", 7200)
             self.token_create_time = time.time()
         return data
 
-    async def refresh_access_token(self) -> bool:
+    async def refresh_access_token(self, *, force: bool = True) -> bool:
         """Use refresh_token to obtain a new access_token."""
         if not self.refresh_token:
             return False
 
-        ts = int(time.time() * 1000)
-        sign = _sign({"timestamp": ts, "refreshToken": self.refresh_token})
-        url = (
-            f"https://{DEFAULT_HOST}{OAUTH_PATH}/oauth/authorize2/refreshToken"
-            f"?timestamp={ts}"
-            f"&refreshToken={self.refresh_token}"
-            f"&sign={sign}"
-        )
-        try:
-            async with self._session.post(
-                url, headers={"User-Agent": USER_AGENT}, ssl=_SSL_CTX,
-            ) as resp:
-                data = await resp.json(content_type=None)
-
-            _LOGGER.debug("refresh_access_token raw response keys=%s data=%s", list(data.keys()), data)
-            if data.get("access_token"):
-                self.access_token = data["access_token"]
-                self.refresh_token = data.get("refresh_token", self.refresh_token)
-                self.token_expires_in = data.get("expires_in", 7200)
-                self.token_create_time = time.time()
-                _LOGGER.debug("Token refreshed, expires_in=%s", self.token_expires_in)
+        async with self._refresh_lock:
+            if not force and self.bearer_valid:
                 return True
 
-            # API returned an error code → definitive auth failure (not transient)
-            if data.get("resultCode") or data.get("result_code"):
-                raise AuthError(f"refresh_token 已失效: {data}")
+            ts = int(time.time() * 1000)
+            sign = _sign({"timestamp": ts, "refreshToken": self.refresh_token})
+            url = (
+                f"{self.oauth_host}/oauth/authorize2/refreshToken"
+                f"?timestamp={ts}"
+                f"&refreshToken={quote(self.refresh_token, safe='')}"
+                f"&sign={sign}"
+            )
+            try:
+                async with self._session.post(
+                    url,
+                    headers={"User-Agent": USER_AGENT},
+                ) as resp:
+                    data = await resp.json(content_type=None)
 
-            _LOGGER.warning("Token refresh unexpected response: %s", data)
-            return False
-        except AuthError:
-            raise
-        except Exception:
-            _LOGGER.exception("Token refresh error")
-            return False
+                _LOGGER.debug(
+                    "refresh_access_token response keys=%s has_access_token=%s resultCode=%s",
+                    list(data.keys()) if isinstance(data, dict) else "non-dict",
+                    bool(isinstance(data, dict) and data.get("access_token")),
+                    data.get("resultCode") if isinstance(data, dict) else None,
+                )
+                if isinstance(data, dict) and data.get("access_token"):
+                    self.access_token = data["access_token"]
+                    self.refresh_token = data.get("refresh_token", self.refresh_token)
+                    self.token_expires_in = data.get("expires_in", 7200)
+                    self.token_create_time = time.time()
+                    _LOGGER.debug("Token refreshed, expires_in=%s", self.token_expires_in)
+                    return True
+
+                # API returned an error code → definitive auth failure (not transient)
+                if isinstance(data, dict) and (data.get("resultCode") or data.get("result_code")):
+                    err_code = data.get("resultCode") or data.get("result_code")
+                    err_msg = data.get("resultMsg") or data.get("result_msg") or ""
+                    raise AuthError(f"refresh_token 已失效 ({err_code}): {err_msg}")
+
+                _LOGGER.warning(
+                    "Token refresh unexpected response keys=%s",
+                    list(data.keys()) if isinstance(data, dict) else type(data).__name__,
+                )
+                return False
+            except AuthError:
+                raise
+            except Exception:
+                _LOGGER.exception("Token refresh error")
+                return False
 
     async def ensure_token(self) -> bool:
         """Make sure we have a valid bearer token, refreshing if needed."""
         if self.bearer_valid:
             return True
-        return await self.refresh_access_token()
+        return await self.refresh_access_token(force=False)
 
     # ------------------------------------------------------------------
     #  Business API
     # ------------------------------------------------------------------
 
-    async def _cbs_get(self, path: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
+    async def _cbs_get(
+        self,
+        path: str,
+        params: dict[str, Any] | None = None,
+        *,
+        with_token: bool = True,
+    ) -> dict[str, Any]:
         """Signed GET on /nv1/vcc-cbs/*."""
-        if not await self.ensure_token():
+        if with_token and not await self.ensure_token():
             raise AuthError("无可用 access_token，且 refresh 失败")
 
         def _build() -> tuple[str, dict[str, str]]:
@@ -170,32 +268,37 @@ class TownGasApi:
             ts = int(time.time() * 1000)
             all_params: dict[str, Any] = {**(params or {}), "timestamp": ts}
             all_params["sign"] = _sign(all_params)
-            built_url = f"https://{DEFAULT_HOST}{API_PATH}{path}?{urlencode(all_params)}"
+            built_url = f"{self.api_host}{path}?{urlencode(all_params)}"
             built_headers = {
                 "User-Agent": USER_AGENT,
-                "Authorization": f"Bearer {self.access_token}",
             }
+            if with_token:
+                built_headers["Authorization"] = f"Bearer {self.access_token}"
             return built_url, built_headers
 
         url, headers = _build()
-        async with self._session.get(url, headers=headers, ssl=_SSL_CTX) as resp:
+        async with self._session.get(url, headers=headers) as resp:
             body = await resp.text()
             try:
-                data = __import__("json").loads(body) if body else {}
+                data = json.loads(body) if body else {}
             except Exception:
                 data = {}
             _LOGGER.debug(
                 "CBS GET %s status=%s resp_keys=%s",
                 path, resp.status, list(data.keys()) if isinstance(data, dict) else "non-dict",
             )
-            if resp.status == 401:
-                _LOGGER.info("CBS 401，尝试 refresh token 后重试")
-                ok = await self.refresh_access_token()
+            result_code = str(data.get("resultCode", "")).strip() if isinstance(data, dict) else ""
+            if with_token and (resp.status == 401 or result_code in AUTH_ERROR_CODES):
+                _LOGGER.info(
+                    "CBS %s 认证失效 (status=%s resultCode=%s)，尝试 refresh token 后重试",
+                    path, resp.status, result_code or "-",
+                )
+                ok = await self.refresh_access_token(force=True)
                 if not ok:
                     raise AuthError("access_token 过期且 refresh 失败")
                 # Rebuild URL + headers with fresh timestamp/sign and new token
                 retry_url, retry_headers = _build()
-                async with self._session.get(retry_url, headers=retry_headers, ssl=_SSL_CTX) as retry:
+                async with self._session.get(retry_url, headers=retry_headers) as retry:
                     return await retry.json(content_type=None)
             if resp.status != 200:
                 _LOGGER.warning(
@@ -203,6 +306,194 @@ class TownGasApi:
                     path, resp.status, (body or "")[:400],
                 )
             return data
+
+    async def get_env(self, client_id: str | None = None) -> dict[str, Any]:
+        """GET /conf/env — validate clientid and read environment config (no token required)."""
+        cid = str(client_id or self.client_id).strip()
+        return await self._cbs_get(
+            "/conf/env",
+            {"clientid": cid},
+            with_token=False,
+        )
+
+    async def get_org_list(self, client_id: str | None = None) -> list[dict[str, Any]]:
+        """GET /org/orgList — resolve organization list for a clientid (no token required)."""
+        cid = str(client_id or self.client_id).strip()
+        result = await self._cbs_get(
+            "/org/orgList",
+            {"clientid": cid, "funCode": "", "lat": "", "lont": ""},
+            with_token=False,
+        )
+        datas = result.get("datas") if isinstance(result, dict) else None
+        return [item for item in datas if isinstance(item, dict)] if isinstance(datas, list) else []
+
+    async def get_child_org_list(self, org_id: str) -> list[dict[str, Any]]:
+        """GET /org/childOrgList — list child organizations under a parent orgId."""
+        if not org_id:
+            return []
+        result = await self._cbs_get(
+            "/org/childOrgList",
+            {"orgId": org_id},
+            with_token=False,
+        )
+        datas = result.get("datas") if isinstance(result, dict) else None
+        return [item for item in datas if isinstance(item, dict)] if isinstance(datas, list) else []
+
+    async def resolve_org_info(self, client_id: str | None = None) -> dict[str, str] | None:
+        """Return primary org info dict ``{orgId, orgCode, orgName}`` for a clientid."""
+        orgs = await self.get_org_list(client_id)
+        for org in orgs:
+            org_id = org.get("orgId")
+            if org_id:
+                return {
+                    "orgId": str(org_id).strip(),
+                    "orgCode": str(org.get("orgCode") or "").strip(),
+                    "orgName": str(org.get("orgName") or org.get("shortName") or "").strip(),
+                }
+        return None
+
+    async def resolve_org_id(self, client_id: str | None = None) -> str | None:
+        """Return the primary orgId for a clientid."""
+        info = await self.resolve_org_info(client_id)
+        return info["orgId"] if info else None
+
+    async def query_bind_list(self, org_id: str) -> list[dict[str, Any]]:
+        """GET /usersubs/queryBindList — return bound gas accounts for an orgId."""
+        if not org_id:
+            return []
+        result = await self._cbs_get(
+            "/usersubs/queryBindList",
+            {"isPay": "N", "orgId": org_id},
+        )
+        datas = result.get("datas") if isinstance(result, dict) else None
+        return [item for item in datas if isinstance(item, dict)] if isinstance(datas, list) else []
+
+    async def discover_bound_accounts(self, org_id: str) -> list[dict[str, str]]:
+        """Discover bound accounts across parent orgId and all child orgs, deduplicated by subsId."""
+        root_org_id = str(org_id or "").strip()
+        if not root_org_id:
+            return []
+
+        org_ids: list[str] = [root_org_id]
+        try:
+            children = await self.get_child_org_list(root_org_id)
+            for child in children:
+                child_id = str(child.get("orgId") or "").strip()
+                if child_id and child_id not in org_ids:
+                    org_ids.append(child_id)
+        except Exception as err:
+            _LOGGER.debug("Failed to fetch child orgs for discovery: %s", err)
+
+        seen_subs: set[str] = set()
+        accounts: list[dict[str, str]] = []
+        for oid in org_ids:
+            try:
+                rows = await self.query_bind_list(oid)
+            except Exception as err:
+                _LOGGER.debug("Failed to query bound accounts for orgId=%s: %s", oid, err)
+                continue
+            for row in rows:
+                subs_id = str(row.get("subsId") or "").strip()
+                if not subs_id or subs_id in seen_subs:
+                    continue
+                seen_subs.add(subs_id)
+                subs_name = next(
+                    (str(row.get(k) or "").strip() for k in ("subsName", "name", "subs_name") if str(row.get(k) or "").strip()),
+                    "",
+                )
+                subs_addr = next(
+                    (
+                        str(row.get(k) or "").strip()
+                        for k in (
+                            "subsAddr",
+                            "displayAddr",
+                            "desplayAddr",
+                            "subsAddress",
+                            "displayAddress",
+                            "address",
+                        )
+                        if str(row.get(k) or "").strip()
+                    ),
+                    "",
+                )
+                accounts.append(
+                    {
+                        "subsId": subs_id,
+                        "subsCode": str(row.get("subsCode") or "").strip(),
+                        "subsName": subs_name,
+                        "subsAddr": subs_addr,
+                        "orgId": str(row.get("orgId") or oid).strip(),
+                        "orgCode": str(row.get("orgCode") or "").strip(),
+                    }
+                )
+        return accounts
+
+    async def get_gas_step_fee(self, subs_id: str, org_id: str | None = None) -> dict[str, Any]:
+        """GET /charge/gasStepFee — current tiered gas pricing."""
+        params: dict[str, Any] = {"subsId": subs_id}
+        if org_id:
+            params["orgId"] = org_id
+        return await self._cbs_get("/charge/gasStepFee", params)
+
+    async def query_history_fee(
+        self,
+        subs_id: str,
+        org_id: str | None = None,
+        page_size: int = HISTORY_PAGE_SIZE,
+        page_index: int = 1,
+    ) -> dict[str, Any]:
+        """GET /charge/queryHistoryFee — historical gas bills."""
+        params: dict[str, Any] = {
+            "subsId": subs_id,
+            "pageSize": page_size,
+            "pageIndex": page_index,
+        }
+        if org_id:
+            params["orgId"] = org_id
+        return await self._cbs_get("/charge/queryHistoryFee", params)
+
+    async def query_nb_daily_usage(
+        self,
+        subs_code: str,
+        org_id: str,
+        begin_date: str,
+        end_date: str,
+    ) -> dict[str, Any]:
+        """GET /gasConsumption/queryNbuserRecordreport — NB meter daily usage (up to 90 days)."""
+        return await self._cbs_get(
+            "/gasConsumption/queryNbuserRecordreport",
+            {
+                "subsCode": subs_code,
+                "orgId": org_id,
+                "beginTime": begin_date,
+                "endTime": end_date,
+            },
+        )
+
+    async def query_nb_summary(self, subs_code: str, org_id: str) -> dict[str, Any]:
+        """GET /gasConsumption/queryNbuserRecordYrmonth — NB meter cumulative summary."""
+        return await self._cbs_get(
+            "/gasConsumption/queryNbuserRecordYrmonth",
+            {"subsCode": subs_code, "orgId": org_id},
+        )
+
+    async def query_nb_used_gas(
+        self,
+        subs_code: str,
+        org_id: str,
+        query_type: int = 1,
+        month: str = "",
+    ) -> dict[str, Any]:
+        """GET /gasConsumption/queryNbuserUsedGas — NB meter monthly usage & tier breakdown."""
+        return await self._cbs_get(
+            "/gasConsumption/queryNbuserUsedGas",
+            {
+                "subsCode": subs_code,
+                "orgId": org_id,
+                "queryType": query_type,
+                "month": month,
+            },
+        )
 
     async def pre_check(self, subs_id: str) -> dict[str, Any]:
         """GET /charge/preCheck — returns currReading etc."""
@@ -217,8 +508,8 @@ class TownGasApi:
         err_code = datas.get("errorCode") if isinstance(datas, dict) else None
         err_msg = datas.get("errorMsg") if isinstance(datas, dict) else None
         _LOGGER.debug(
-            "preCheck subs_id=%s currReading=%s errorCode=%s errorMsg=%s",
-            subs_id, curr, err_code, err_msg,
+            "preCheck currReading=%s errorCode=%s errorMsg=%s",
+            curr, err_code, err_msg,
         )
         return result
 

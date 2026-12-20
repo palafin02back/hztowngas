@@ -1,16 +1,39 @@
 {
   "config": {
     "step": {
-      "user": {
+      "region": {
+        "title": "港华燃气 — 选择燃气公司",
+        "description": "请选择您所在的港华燃气公司（支持全国 120+ 家微信渠道）。如果列表中未找到您的公司，可选择「自定义 clientid」并在下方填入对应值。",
+        "data": {
+          "region": "燃气公司",
+          "custom_client_id": "自定义 clientid（仅在选择自定义时填写）"
+        }
+      },
+      "qr": {
         "title": "港华燃气 — 获取授权链接",
-        "description": "请用手机微信扫码授权：\n\n{oauth_qr_markdown}\n\n授权链接：{oauth_url}",
+        "description": "当前公司：**{organisation}**\n\n请用手机微信扫码授权：\n\n{oauth_qr_markdown}\n\n授权链接：{oauth_url}\n\n提示：除手机扫码外，也可将上方授权链接发送到微信「文件传输助手」，在桌面版微信中打开并完成授权后，复制跳转页面的完整链接。",
         "data": {}
       },
       "auth": {
         "title": "港华燃气 — 输入授权信息",
-        "description": "扫码授权后，请将跳转地址中的 authCode 粘贴到下方。\n\n{oauth_qr_markdown}\n\n授权链接：{oauth_url}",
+        "description": "当前公司：**{organisation}**\n\n授权完成后，请将跳转地址中的 authCode（或完整跳转 URL）粘贴到下方。\n\n{oauth_qr_markdown}\n\n授权链接：{oauth_url}\n\n提示：也可将授权链接发送到微信「文件传输助手」，在桌面版微信中打开后直接复制跳转链接。",
         "data": {
-          "auth_code": "authCode（或完整跳转 URL）",
+          "auth_code": "authCode（或完整跳转 URL）"
+        }
+      },
+      "select_account": {
+        "title": "港华燃气 — 选择户号",
+        "description": "当前公司：**{organisation}**\n\n已自动发现您的绑定户号，请选择要添加的账户（可按需调整刷新间隔）。",
+        "data": {
+          "subs_id": "选择燃气户号",
+          "scan_interval": "数据刷新间隔（秒，60-86400，默认 21600）",
+          "token_refresh_interval": "Token 刷新间隔（秒，300-7140，默认 1800）"
+        }
+      },
+      "manual_account": {
+        "title": "港华燃气 — 手动输入户号",
+        "description": "当前公司：**{organisation}**\n\n未能自动获取到绑定户号，请手动输入户号 ID（subsId）和户号（subsCode）。",
+        "data": {
           "subs_id": "户号 ID（subsId）",
           "subs_code": "户号（subsCode）",
           "scan_interval": "数据刷新间隔（秒，60-86400，默认 21600）",
@@ -19,24 +42,38 @@
       },
       "reauth_confirm": {
         "title": "港华燃气 — 重新授权",
-        "description": "令牌已失效，请重新用微信扫码授权：\n\n{oauth_qr_markdown}\n\n授权链接：{oauth_url}",
+        "description": "令牌已失效，请重新用微信扫码授权：\n\n{oauth_qr_markdown}\n\n授权链接：{oauth_url}\n\n提示：也可将授权链接发送到微信「文件传输助手」，在桌面版微信中打开并复制跳转链接。",
         "data": {}
       },
       "reauth_token": {
         "title": "港华燃气 — 输入新的 authCode",
-        "description": "扫码后请粘贴新的 authCode。\n\n{oauth_qr_markdown}\n\n授权链接：{oauth_url}",
+        "description": "扫码或打开授权链接后，请粘贴新的 authCode（或完整跳转 URL）。\n\n{oauth_qr_markdown}\n\n授权链接：{oauth_url}",
         "data": {
           "auth_code": "authCode（或完整跳转 URL）"
+        }
+      },
+      "reauth_manual": {
+        "title": "港华燃气 — 手动确认户号",
+        "description": "未能自动匹配原有户号，请手动输入户号 ID（subsId）和户号（subsCode）以完成重新授权。",
+        "data": {
+          "subs_id": "户号 ID（subsId）",
+          "subs_code": "户号（subsCode）"
         }
       }
     },
     "abort": {
       "oauth_url_failed": "获取微信授权链接失败，请稍后重试。",
-      "already_configured": "该户号已添加，如需更换账号请先删除现有集成条目。"
+      "already_configured": "该户号已添加，如需更换账号请先删除现有集成条目。",
+      "reauth_successful": "重新授权成功。"
     },
     "error": {
-      "exchange_failed": "兑换 Token 失败，请检查 authCode 是否正确。",
+      "invalid_client_id": "无效的 clientid，请检查后重试。",
+      "not_wechat_channel": "该 clientid 不是微信公众号渠道（例如名气家通用 H5 入口），请选择微信渠道或填写有效的微信 clientid。",
+      "cannot_connect": "无法连接到港华燃气服务器，请检查网络后重试。",
+      "exchange_failed": "兑换 Token 失败，请检查 authCode 是否正确或是否已过期。",
       "auth_failed": "授权失败，未获取到有效 Token。",
+      "api_error": "调用港华燃气接口失败，请稍后重试。",
+      "invalid_account": "所选户号无效，请重新选择或手动输入。",
       "subs_required": "户号 ID 和户号不能为空。"
     }
   },
@@ -55,6 +92,48 @@
     "sensor": {
       "gas_meter_reading": {
         "name": "燃气表读数"
+      },
+      "nb_daily_gas_usage": {
+        "name": "每日用气量"
+      },
+      "nb_current_gas_price": {
+        "name": "当前气价"
+      },
+      "nb_monthly_gas_usage": {
+        "name": "上期月用气量"
+      },
+      "account_balance": {
+        "name": "账户余额"
+      },
+      "arrears": {
+        "name": "欠费金额"
+      },
+      "latest_bill": {
+        "name": "最新账单"
+      },
+      "bill_history": {
+        "name": "历史账单"
+      },
+      "previous_gas_usage": {
+        "name": "上期燃气用量"
+      },
+      "previous_gas_cost": {
+        "name": "上期燃气费用"
+      },
+      "previous_gas_unit_price": {
+        "name": "上期燃气单价"
+      },
+      "recent_year_gas_usage": {
+        "name": "近一年燃气用量"
+      },
+      "recent_year_gas_cost": {
+        "name": "近一年燃气费用"
+      },
+      "current_year_gas_usage": {
+        "name": "本年度燃气用量"
+      },
+      "current_year_gas_cost": {
+        "name": "本年度燃气费用"
       }
     },
     "button": {

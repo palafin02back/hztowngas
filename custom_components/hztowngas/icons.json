@@ -1,0 +1,56 @@
+{
+  "entity": {
+    "sensor": {
+      "gas_meter_reading": {
+        "default": "mdi:meter-gas"
+      },
+      "nb_daily_gas_usage": {
+        "default": "mdi:chart-bar"
+      },
+      "nb_current_gas_price": {
+        "default": "mdi:currency-cny"
+      },
+      "nb_monthly_gas_usage": {
+        "default": "mdi:calendar-month"
+      },
+      "account_balance": {
+        "default": "mdi:wallet"
+      },
+      "arrears": {
+        "default": "mdi:cash-remove"
+      },
+      "latest_bill": {
+        "default": "mdi:receipt-text"
+      },
+      "bill_history": {
+        "default": "mdi:history"
+      },
+      "previous_gas_usage": {
+        "default": "mdi:fire"
+      },
+      "previous_gas_cost": {
+        "default": "mdi:cash"
+      },
+      "previous_gas_unit_price": {
+        "default": "mdi:tag-outline"
+      },
+      "recent_year_gas_usage": {
+        "default": "mdi:calendar-clock"
+      },
+      "recent_year_gas_cost": {
+        "default": "mdi:cash-multiple"
+      },
+      "current_year_gas_usage": {
+        "default": "mdi:calendar-today"
+      },
+      "current_year_gas_cost": {
+        "default": "mdi:currency-cny"
+      }
+    },
+    "button": {
+      "refresh_data": {
+        "default": "mdi:refresh"
+      }
+    }
+  }
+}

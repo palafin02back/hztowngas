@@ -1,16 +1,39 @@
 {
   "config": {
     "step": {
-      "user": {
+      "region": {
+        "title": "TownGas Meter — Select Gas Company",
+        "description": "Select your local Towngas company (supports 120+ WeChat channels nationwide). If your company is not listed, choose Custom clientid and enter it below.",
+        "data": {
+          "region": "Gas Company",
+          "custom_client_id": "Custom clientid (only when Custom is selected)"
+        }
+      },
+      "qr": {
         "title": "TownGas Meter — Get Auth Link",
-        "description": "Scan with WeChat to authorize:\n\n{oauth_qr_markdown}\n\nOAuth URL: {oauth_url}",
+        "description": "Company: **{organisation}**\n\nScan with mobile WeChat to authorize:\n\n{oauth_qr_markdown}\n\nOAuth URL: {oauth_url}\n\nTip: You can either scan with mobile WeChat or send the OAuth URL above to WeChat \"File Transfer\" (文件传输助手) to open it in desktop WeChat and copy the redirect URL.",
         "data": {}
       },
       "auth": {
         "title": "TownGas Meter — Enter Auth Code",
-        "description": "After scanning, paste the authCode from the redirect URL below.\n\n{oauth_qr_markdown}\n\nOAuth URL: {oauth_url}",
+        "description": "Company: **{organisation}**\n\nAfter authorizing, paste the authCode (or full redirect URL) below.\n\n{oauth_qr_markdown}\n\nOAuth URL: {oauth_url}\n\nTip: You can also send the OAuth URL to WeChat \"File Transfer\" (文件传输助手) to open it in desktop WeChat and copy the redirect URL directly.",
         "data": {
-          "auth_code": "authCode (or full redirect URL)",
+          "auth_code": "authCode (or full redirect URL)"
+        }
+      },
+      "select_account": {
+        "title": "TownGas Meter — Select Account",
+        "description": "Company: **{organisation}**\n\nYour bound accounts were discovered automatically. Select the account to add and adjust refresh intervals if needed.",
+        "data": {
+          "subs_id": "Gas Account",
+          "scan_interval": "Data refresh interval (seconds, 60-86400, default 21600)",
+          "token_refresh_interval": "Token refresh interval (seconds, 300-7140, default 1800)"
+        }
+      },
+      "manual_account": {
+        "title": "TownGas Meter — Enter Account Manually",
+        "description": "Company: **{organisation}**\n\nNo bound accounts were discovered automatically. Please enter your Subscription ID (subsId) and Account Number (subsCode) manually.",
+        "data": {
           "subs_id": "Subscription ID (subsId)",
           "subs_code": "Account Number (subsCode)",
           "scan_interval": "Data refresh interval (seconds, 60-86400, default 21600)",
@@ -19,24 +42,38 @@
       },
       "reauth_confirm": {
         "title": "TownGas Meter — Re-authenticate",
-        "description": "Token has expired. Please scan with WeChat to re-authorize:\n\n{oauth_qr_markdown}\n\nOAuth URL: {oauth_url}",
+        "description": "Token has expired. Please scan with WeChat to re-authorize:\n\n{oauth_qr_markdown}\n\nOAuth URL: {oauth_url}\n\nTip: You can also send the OAuth URL to WeChat \"File Transfer\" (文件传输助手) to open it in desktop WeChat and copy the redirect URL.",
         "data": {}
       },
       "reauth_token": {
         "title": "TownGas Meter — Enter New Auth Code",
-        "description": "After scanning, paste the new authCode below.\n\n{oauth_qr_markdown}\n\nOAuth URL: {oauth_url}",
+        "description": "After scanning or opening the OAuth URL, paste the new authCode (or full redirect URL) below.\n\n{oauth_qr_markdown}\n\nOAuth URL: {oauth_url}",
         "data": {
           "auth_code": "authCode (or full redirect URL)"
+        }
+      },
+      "reauth_manual": {
+        "title": "TownGas Meter — Confirm Account Manually",
+        "description": "Could not automatically match the existing account. Please enter the Subscription ID (subsId) and Account Number (subsCode) to complete re-authentication.",
+        "data": {
+          "subs_id": "Subscription ID (subsId)",
+          "subs_code": "Account Number (subsCode)"
         }
       }
     },
     "abort": {
       "oauth_url_failed": "Failed to get WeChat OAuth URL. Please try again later.",
-      "already_configured": "This account is already configured. Remove the existing entry first if you want to re-add it."
+      "already_configured": "This account is already configured. Remove the existing entry first if you want to re-add it.",
+      "reauth_successful": "Re-authentication was successful."
     },
     "error": {
-      "exchange_failed": "Token exchange failed. Please check the authCode.",
+      "invalid_client_id": "Invalid clientid. Please check it and try again.",
+      "not_wechat_channel": "This clientid is not a WeChat Official Account channel (e.g., generic H5 portal). Please select a WeChat channel or enter a valid WeChat clientid.",
+      "cannot_connect": "Unable to connect to the Towngas server. Please check your network and try again.",
+      "exchange_failed": "Token exchange failed. Please check that the authCode is correct and not expired.",
       "auth_failed": "Authorization failed. No valid token received.",
+      "api_error": "Towngas API request failed. Please try again later.",
+      "invalid_account": "The selected account is invalid. Please select another account or enter it manually.",
       "subs_required": "Subscription ID and account number cannot be empty."
     }
   },
@@ -55,6 +92,48 @@
     "sensor": {
       "gas_meter_reading": {
         "name": "Gas Meter Reading"
+      },
+      "nb_daily_gas_usage": {
+        "name": "Daily Gas Usage"
+      },
+      "nb_current_gas_price": {
+        "name": "Current Gas Price"
+      },
+      "nb_monthly_gas_usage": {
+        "name": "Last Monthly Gas Usage"
+      },
+      "account_balance": {
+        "name": "Account Balance"
+      },
+      "arrears": {
+        "name": "Arrears"
+      },
+      "latest_bill": {
+        "name": "Latest Bill"
+      },
+      "bill_history": {
+        "name": "Bill History"
+      },
+      "previous_gas_usage": {
+        "name": "Previous Gas Usage"
+      },
+      "previous_gas_cost": {
+        "name": "Previous Gas Cost"
+      },
+      "previous_gas_unit_price": {
+        "name": "Previous Gas Unit Price"
+      },
+      "recent_year_gas_usage": {
+        "name": "Recent Year Gas Usage"
+      },
+      "recent_year_gas_cost": {
+        "name": "Recent Year Gas Cost"
+      },
+      "current_year_gas_usage": {
+        "name": "Current Year Gas Usage"
+      },
+      "current_year_gas_cost": {
+        "name": "Current Year Gas Cost"
       }
     },
     "button": {

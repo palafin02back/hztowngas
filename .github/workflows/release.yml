@@ -36,15 +36,15 @@ jobs:
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          name: "HZTownGas ${{ github.ref_name }}"
+          name: "港华燃气 ${{ github.ref_name }}"
           body: |
-            ## HZTownGas ${{ github.ref_name }}
+            ## 港华燃气 ${{ github.ref_name }}
 
-            港华燃气 Home Assistant 集成
+            支持全国 120+ 家港华燃气微信渠道的 Home Assistant 集成
 
             ### 安装方式
 
-            **HACS（推荐）**：在 HACS 中添加本仓库为自定义集成，搜索 HZTownGas 安装。
+            **HACS（推荐）**：在 HACS 中添加本仓库为自定义集成，搜索「港华燃气」安装。
 
             **手动安装**：下载 `hztowngas.zip`，解压后将 `hztowngas/` 目录放入 HA 的 `config/custom_components/`，重启 HA 即可。
           files: hztowngas.zip
