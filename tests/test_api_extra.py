@@ -9,6 +9,8 @@ import sys
 import types
 import unittest
 from typing import Any
+from unittest.mock import patch
+from urllib.parse import parse_qs, urlsplit
 
 COMPONENT_DIR = Path(__file__).resolve().parents[1] / "custom_components" / "hztowngas"
 PACKAGE_NAME = "_hztowngas_api_extra_test"
@@ -111,6 +113,114 @@ class ApiHelperTests(unittest.TestCase):
         )
         self.assertEqual(api.api_host, "https://weixin.towngasvcc.com/nv1/vcc-cbs")
         self.assertEqual(api.oauth_host, "https://weixin.towngasvcc.com/vcc-oauth")
+
+
+class CbsProtocolTests(unittest.IsolatedAsyncioTestCase):
+    """Exercise the wire format with synthetic payloads and no live credentials."""
+
+    def client(self, session: _FakeSession) -> Any:
+        return API.TownGasApi(
+            session, access_token="old", refresh_token="ref", token_create_time=9999999999.0
+        )
+
+    async def test_v2_account_lookup(self) -> None:
+        # Fixed test vector for a single synthetic account, independent of the decoder.
+        envelope = {
+            "encryptData": (
+                "a6MFj7gR/aAaCO4fj5goZHZCNLTWFutQXHVZ5fcghxY9Qx7rH++l6svMV9UQMJzm"
+                "KHBYad1XMI3NDWosCNTWdvgqlrM04gO8Xd80h151YLo="
+            )
+        }
+        session = _FakeSession({"/usersubs/queryBindList": [_FakeResponse(envelope)]})
+        with (
+            patch.object(API.time, "time", return_value=1710000000),
+            patch.object(API.secrets, "token_hex", return_value="abcDEF0123456789"),
+        ):
+            rows = await self.client(session).query_bind_list("org")
+        self.assertEqual(rows, [{"subsId": "demo", "subsCode": "1234"}])
+        _, url, kwargs = session.calls[0]
+        query = parse_qs(urlsplit(url).query)
+        self.assertEqual(query["orgId"], ["org"])
+        self.assertEqual(query["sign"], ["E9DB14319A5862D00CB9D7F8B774316E"])
+        self.assertEqual(kwargs["headers"]["Authorization"], "Bearer old")
+
+    async def test_public_lookup_keeps_legacy_format(self) -> None:
+        session = _FakeSession({"/org/orgList": [_FakeResponse({"datas": []})]})
+        await self.client(session).get_org_list()
+        _, url, kwargs = session.calls[0]
+        self.assertNotIn("nonce", parse_qs(urlsplit(url).query))
+        self.assertNotIn("Authorization", kwargs["headers"])
+
+    async def test_encrypted_expiry_retries_with_new_token_and_nonce(self) -> None:
+        session = _FakeSession({
+            "/charge/preCheck": [
+                _FakeResponse({"encryptData": "6dn7Cmxj909r2ufBnSi9rbC4cvCJidrQ0QOVfGCS/ck="}),
+                _FakeResponse({"resultCode": "0"}),
+            ],
+            "/refreshToken": [_FakeResponse({"access_token": "new"})],
+        })
+        result = await self.client(session).pre_check("demo")
+        self.assertEqual(result["resultCode"], "0")
+        first, refresh, last = session.calls
+        self.assertEqual(refresh[0], "POST")
+        self.assertNotIn("nonce", parse_qs(urlsplit(refresh[1]).query))
+        self.assertEqual(last[2]["headers"]["Authorization"], "Bearer new")
+        before, after = (parse_qs(urlsplit(c[1]).query) for c in (first, last))
+        self.assertEqual(len(before["nonce"][0]), 16)
+        self.assertNotEqual(before["nonce"], after["nonce"])
+        self.assertNotEqual(before["sign"], after["sign"])
+
+    async def test_legacy_region_accepts_second_request(self) -> None:
+        session = _FakeSession({
+            "/usersubs/queryBindList": [
+                _FakeResponse({"resultCode": 1, "resultMsg": "验签失败"}, 403),
+                _FakeResponse({"resultCode": "0", "datas": [{"subsId": "demo"}]}),
+            ],
+        })
+        rows = await self.client(session).query_bind_list("org")
+        self.assertEqual(rows, [{"subsId": "demo"}])
+        first, second = session.calls
+        self.assertIn("nonce", parse_qs(urlsplit(first[1]).query))
+        legacy = parse_qs(urlsplit(second[1]).query)
+        signature = legacy.pop("sign")[0]
+        self.assertEqual(signature, API._sign({k: v[0] for k, v in legacy.items()}))
+        self.assertEqual(second[2]["headers"], first[2]["headers"])
+
+    async def test_legacy_retry_only_once_even_after_a_refresh(self) -> None:
+        rejected = _FakeResponse({"resultCode": "1", "resultMsg": "验签失败"}, 403)
+        session = _FakeSession({
+            "/usersubs/queryBindList": [rejected, _FakeResponse({}, 401), rejected],
+            "/refreshToken": [_FakeResponse({"access_token": "new"})],
+        })
+        self.assertEqual(await self.client(session).query_bind_list("org"), [])
+        self.assertEqual([c[0] for c in session.calls], ["GET", "GET", "POST", "GET"])
+        for i in (1, 3):
+            query = parse_qs(urlsplit(session.calls[i][1]).query)
+            self.assertNotIn("nonce", query)
+            self.assertEqual(query["orgId"], ["org"])
+            self.assertIn("sign", query)
+
+    async def test_no_fallback_for_unrelated_business_error(self) -> None:
+        error = {"resultCode": "1", "resultMsg": "服务维护"}
+        session = _FakeSession({"/charge/preCheck": [_FakeResponse(error)]})
+        self.assertEqual(await self.client(session).pre_check("demo"), error)
+        self.assertEqual(len(session.calls), 1)
+
+    async def test_repeated_auth_failure_stops(self) -> None:
+        session = _FakeSession({
+            "/charge/preCheck": [_FakeResponse({}, 401), _FakeResponse({"resultCode": "20001"})],
+            "/refreshToken": [_FakeResponse({"access_token": "new"})],
+        })
+        with self.assertRaises(API.AuthError):
+            await self.client(session).pre_check("demo")
+        self.assertEqual(len(session.calls), 3)
+
+    def test_invalid_payload_is_not_reported_as_empty_success(self) -> None:
+        for value in (None, "", "invalid!", "YWJj", "uJ/wUVcBoZt0R48OZ/cpCg=="):
+            with self.subTest(value=value), self.assertRaisesRegex(
+                ValueError, "^Invalid TownGas CBS response$"
+            ):
+                API._cbs_response(json.dumps({"encryptData": value}))
 
 
 class ApiDiscoveryAndRetryTests(unittest.IsolatedAsyncioTestCase):

@@ -3,14 +3,18 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import hashlib
 import json
 import logging
+import secrets
 import time
 from typing import Any
 from urllib.parse import parse_qs, quote, urlencode, urlparse
 
 import aiohttp
+from cryptography.hazmat.primitives import padding
+from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 
 from .const import (
     API_PATH,
@@ -41,6 +45,45 @@ def _sign(params: dict[str, Any]) -> str:
     )
     raw = "".join(f"{k}{params[k]}" for k in keys)
     return _md5(raw + SIGN_SALT).upper()
+
+
+# Fixed H5 wire format, independent of the user's OAuth credentials.
+_H5_V2_KEY = _md5("1234567890123456").upper()
+
+
+def _cbs_query(params: dict[str, Any] | None, *, v2: bool) -> str:
+    """Sign each GET attempt separately, including retries after token rotation."""
+    timestamp = int(time.time() * 1000)
+    query = dict(params or {}, timestamp=timestamp)
+    if v2:
+        nonce = secrets.token_hex(8)
+        query["nonce"] = nonce
+        query["sign"] = _md5(f"{timestamp}{nonce}{_H5_V2_KEY}").upper()
+    else:
+        query["sign"] = _sign(query)
+    return urlencode(query)
+
+
+def _cbs_response(body: str) -> dict[str, Any]:
+    """Read plain JSON or a portal v2 envelope without logging account data."""
+    try:
+        payload = json.loads(body)
+        if isinstance(payload, dict) and "encryptData" in payload:
+            encoded = payload["encryptData"]
+            if not isinstance(encoded, str) or not encoded:
+                raise ValueError
+            # The portal uses the ASCII hex digest as the AES key.
+            aes = algorithms.AES(_H5_V2_KEY.encode("ascii"))
+            decoder = Cipher(aes, modes.ECB()).decryptor()
+            blocks = decoder.update(base64.b64decode(encoded, validate=True))
+            blocks += decoder.finalize()
+            unpad = padding.PKCS7(aes.block_size).unpadder()
+            payload = json.loads(unpad.update(blocks) + unpad.finalize())
+        if isinstance(payload, dict):
+            return payload
+    except ValueError:
+        pass
+    raise ValueError("Invalid TownGas CBS response")
 
 
 def _safe_expires_in(value: Any, default: int = 7200) -> int:
@@ -290,63 +333,36 @@ class TownGasApi:
         if with_token and not await self.ensure_token():
             raise AuthError("无可用 access_token，且 refresh 失败")
 
-        def _build() -> tuple[str, dict[str, str]]:
-            """Build a freshly-signed URL + headers using the current token."""
-            ts = int(time.time() * 1000)
-            all_params: dict[str, Any] = {**(params or {}), "timestamp": ts}
-            all_params["sign"] = _sign(all_params)
-            built_url = f"{self.api_host}{path}?{urlencode(all_params)}"
-            built_headers = {
-                "User-Agent": USER_AGENT,
-            }
+        # Public organization discovery still uses the legacy query format.
+        v2 = with_token
+        refreshed = False
+        while True:
+            headers = {"User-Agent": USER_AGENT}
+            sent_token = self.access_token
             if with_token:
-                built_headers["Authorization"] = f"Bearer {self.access_token}"
-            return built_url, built_headers
+                headers["Authorization"] = f"Bearer {sent_token}"
+            url = f"{self.api_host}{path}?{_cbs_query(params, v2=v2)}"
+            async with self._session.get(url, headers=headers) as resp:
+                status = resp.status
+                # A gateway 401 need not have a JSON body.
+                data = {} if status == 401 else _cbs_response(await resp.text())
 
-        sent_token = self.access_token if with_token else None
-        url, headers = _build()
-        async with self._session.get(url, headers=headers) as resp:
-            body = await resp.text()
-            try:
-                data = json.loads(body) if body else {}
-            except Exception:
-                data = {}
-            _LOGGER.debug(
-                "CBS GET %s status=%s resp_keys=%s",
-                path, resp.status, list(data.keys()) if isinstance(data, dict) else "non-dict",
-            )
-            result_code = str(data.get("resultCode", "")).strip() if isinstance(data, dict) else ""
-            if with_token and (resp.status == 401 or result_code in AUTH_ERROR_CODES):
-                _LOGGER.info(
-                    "CBS %s 认证失效 (status=%s resultCode=%s)，尝试 refresh token 后重试",
-                    path, resp.status, result_code or "-",
-                )
-                ok = await self.refresh_access_token(force=True, failed_token=sent_token)
-                if not ok:
+            code = str(data.get("resultCode", "")).strip()
+            _LOGGER.debug("CBS GET %s status=%s resultCode=%s", path, status, code)
+            if with_token and (status == 401 or code in AUTH_ERROR_CODES):
+                if refreshed or not await self.refresh_access_token(
+                    force=True, failed_token=sent_token
+                ):
                     raise AuthError("access_token 过期且 refresh 失败")
-                # Rebuild URL + headers with fresh timestamp/sign and new token
-                retry_url, retry_headers = _build()
-                async with self._session.get(retry_url, headers=retry_headers) as retry:
-                    retry_body = await retry.text()
-                    try:
-                        retry_data = json.loads(retry_body) if retry_body else {}
-                    except Exception:
-                        retry_data = {}
-                    if retry.status != 200:
-                        retry_code = (
-                            str(retry_data.get("resultCode", "")).strip()
-                            if isinstance(retry_data, dict)
-                            else ""
-                        )
-                        _LOGGER.warning(
-                            "CBS GET %s 重试非 200: status=%s resultCode=%s",
-                            path, retry.status, retry_code or "-",
-                        )
-                    return retry_data
-            if resp.status != 200:
+                refreshed = True
+                continue
+            if v2 and code == "1" and "验签失败" in str(data.get("resultMsg", "")):
+                # Older regions can explicitly reject the new request format.
+                v2 = False
+                continue
+            if status != 200:
                 _LOGGER.warning(
-                    "CBS GET %s 非 200: status=%s resultCode=%s",
-                    path, resp.status, result_code or "-",
+                    "CBS GET %s 非 200: status=%s resultCode=%s", path, status, code
                 )
             return data
 
