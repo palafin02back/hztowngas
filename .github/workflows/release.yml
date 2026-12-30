@@ -1,52 +1,132 @@
-name: Release
+name: Verify and release
 
 on:
+  pull_request:
+    branches: [main]
   push:
-    tags:
-      - "v*"
+    branches: [main, "ci/**"]
+    tags: ["v*"]
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
-  release:
-    name: Create HACS Release
+  test:
+    name: Unit tests (Python ${{ matrix.python }})
     runs-on: ubuntu-latest
-
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.12", "3.13"]
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Get version from tag
-        id: version
-        run: echo "version=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
-
-      - name: Update manifest version
-        run: |
-          sed -i 's/"version": ".*"/"version": "${{ steps.version.outputs.version }}"/' \
-            custom_components/hztowngas/manifest.json
-
-      - name: Package integration
-        run: |
-          cd custom_components
-          zip -r ../hztowngas.zip hztowngas/
-          cd ..
-          echo "SHA256: $(sha256sum hztowngas.zip)"
-
-      - name: Create GitHub Release
-        uses: softprops/action-gh-release@v2
+      - uses: actions/checkout@v4
         with:
-          name: "港华燃气 ${{ github.ref_name }}"
-          body: |
-            ## 港华燃气 ${{ github.ref_name }}
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Install test dependencies
+        run: python -m pip install "aiohttp>=3.9,<4" "cryptography>=42,<51"
+      - name: Run offline unit tests (fail on empty suite)
+        run: |
+          python -B - <<'PY'
+          import sys
+          import unittest
 
-            支持全国 120+ 家港华燃气微信渠道的 Home Assistant 集成
+          def guard(event, args):
+              if event in {"socket.connect", "socket.getaddrinfo", "subprocess.Popen", "os.system", "os.exec", "os.posix_spawn"}:
+                  raise RuntimeError("External IO blocked in offline tests: " + event)
 
-            ### 安装方式
+          sys.addaudithook(guard)
+          suite = unittest.defaultTestLoader.discover("tests")
+          if not suite.countTestCases():
+              raise SystemExit("No tests discovered")
+          result = unittest.TextTestRunner(verbosity=2).run(suite)
+          raise SystemExit(not result.wasSuccessful() or not result.testsRun)
+          PY
 
-            **HACS（推荐）**：在 HACS 中添加本仓库为自定义集成，搜索「港华燃气」安装。
+  release:
+    name: Create verified HACS Release
+    needs: test
+    if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    concurrency:
+      group: hztowngas-release
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Determine release version from committed manifest
+        id: version
+        env:
+          BEFORE: ${{ github.event.before }}
+        run: |
+          python - <<'PY'
+          import json
+          import os
+          import re
+          import subprocess
+          from pathlib import Path
 
-            **手动安装**：下载 `hztowngas.zip`，解压后将 `hztowngas/` 目录放入 HA 的 `config/custom_components/`，重启 HA 即可。
-          files: hztowngas.zip
-          draft: false
-          prerelease: ${{ contains(github.ref_name, 'beta') || contains(github.ref_name, 'rc') }}
+          path = "custom_components/hztowngas/manifest.json"
+          version = json.loads(Path(path).read_text())["version"]
+          if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+(?:-(?:beta|rc)\.[0-9]+)?", version):
+              raise SystemExit("Invalid manifest version")
+          tag = "v" + version
+          ref = os.environ["GITHUB_REF"]
+          if ref.startswith("refs/tags/"):
+              if ref != "refs/tags/" + tag:
+                  raise SystemExit("Tag and source manifest versions differ")
+          else:
+              before = os.environ["BEFORE"]
+              previous = json.loads(subprocess.check_output(["git", "show", before + ":" + path]))["version"]
+              if version == previous:
+                  print("Manifest version unchanged; no release")
+                  raise SystemExit(0)
+          with open(os.environ["GITHUB_OUTPUT"], "a") as output:
+              print("publish=true", "tag=" + tag, sep="\n", file=output)
+          PY
+      - name: Package exact tested source
+        if: steps.version.outputs.publish == 'true'
+        env:
+          TAG: ${{ steps.version.outputs.tag }}
+        run: |
+          git archive --format=zip --output=hztowngas.zip "$GITHUB_SHA:custom_components" hztowngas
+          python - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+          from zipfile import ZipFile
+          source = Path("custom_components/hztowngas/manifest.json").read_bytes()
+          with ZipFile("hztowngas.zip") as z:
+              packaged = z.read("hztowngas/manifest.json")
+              assert z.testzip() is None
+              assert source == packaged
+              assert "v" + json.loads(packaged)["version"] == os.environ["TAG"]
+          PY
+          sha256sum hztowngas.zip
+      - name: Create GitHub Release at tested commit
+        if: steps.version.outputs.publish == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.version.outputs.tag }}
+        run: |
+          set -euo pipefail
+          args=()
+          if git show-ref --verify --quiet "refs/tags/$TAG"; then
+            test "$(git rev-parse "refs/tags/$TAG^{commit}")" = "$GITHUB_SHA"
+            args+=(--verify-tag)
+          else
+            args+=(--target "$GITHUB_SHA")
+          fi
+          if [[ "$TAG" == *-beta.* || "$TAG" == *-rc.* ]]; then
+            args+=(--prerelease)
+          fi
+          gh release create "$TAG" hztowngas.zip "${args[@]}" \
+            --title "港华燃气 $TAG" --generate-notes \
+            --notes "HACS 安装：添加本仓库为自定义集成。手动安装：下载 hztowngas.zip，解压 hztowngas 到 config/custom_components，重启 HA。"
+          gh release view "$TAG" --json tagName,url,assets
