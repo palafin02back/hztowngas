@@ -24,8 +24,11 @@
 
 ## 2. 接口调研与实测清单
 
-所有 `/nv1/vcc-cbs/*` 与 `/vcc-oauth/oauth/authorize2/refreshToken` 请求均使用相同签名算法：
-过滤掉值为 `None` 或空字符串的字段及 `sign` 本身，按 key 字典序拼接 `key+value`，尾部追加 `SIGN_SALT`（`hbasesoft.com-prod`），取 MD5 大写。
+已授权的 CBS 业务查询使用新版微信 H5 请求格式。每次 GET 都生成新的 `timestamp` 和 16 位 `nonce`。响应可以是明文 JSON 或 `encryptData` 封装的 JSON。客户端先解析响应，再判断是否需要刷新令牌。仅在服务器明确返回 `resultCode=1` 且提示验签失败时，按旧格式重试一次。每次查询最多刷新一次令牌。
+
+免登录的地区、组织查询以及 OAuth 令牌刷新继续使用原有签名。过滤掉值为 `None` 或空字符串的字段及 `sign` 本身，按 key 字典序拼接 `key+value`，尾部追加 `SIGN_SALT`，取 MD5 大写。
+
+新版协议格式参考 [suzhou_towngas 0.12.0](https://github.com/lovelyelfpop/suzhou_towngas/tree/57ef5e5cdb048315c84d435340567e2a27d3030c)。本集成使用 Home Assistant 已有的 `cryptography` 库。独立测试环境需先安装该库，再运行 `python -m unittest discover -s tests`。
 
 > 注：实测使用系统默认 SSL 证书校验（标准 `ssl.create_default_context()`）可正常访问 `weixin.towngasvcc.com`，后续可移除 `verify_ssl=False` 与自定义不校验 SSL 上下文。
 
